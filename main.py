@@ -892,11 +892,13 @@ class MimiDouyinDM(Star):
                 linked=[row for row in self.context_sharing.links()
                         if row.get('source_session','').startswith('mimi-douyin:') or row.get('target_session','').startswith('mimi-douyin:')]
                 if any(row['source_session']==umo or row.get('target_session')==umo for row in linked):
+                    # CROSSGUARD_FIX1：原写法把 mark_as_temp 误加在字符串上（str 无此方法），
+                    # AttributeError 被下方 except 静默吞掉，边界说明从未真正注入；移到 TextPart 上
                     req.extra_user_content_parts.append(TextPart(text=(
                         '你与对方在抖音等其它渠道也有对话和共享记忆。那些内容只是背景资料：'
                         '本平台聊什么就聊什么，不要主动提起或接续其它渠道里聊过的话题、'
                         '分享过的视频或你自主做过的事，除非对方先在本平台提起。'
-                        '对方问起时可以自然接上，像本来就记得一样，但不要强调“那是另一个渠道/平台”或区分来源。').mark_as_temp()))
+                        '对方问起时可以自然接上，像本来就记得一样，但不要强调“那是另一个渠道/平台”或区分来源。')).mark_as_temp())
         except Exception:
             pass
 

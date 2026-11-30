@@ -1,5 +1,6 @@
 """Offline recovery of browser initialization and uncertain send receipts."""
 import asyncio
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -46,6 +47,14 @@ for line in sys.stdin:
 '''
 
 
+# On Windows a venv's python.exe is only a launcher: the real interpreter runs as
+# its child, and the launcher keeps its own copy of the child's stdout pipe open.
+# The child closing stdout then never reaches EOF while it stays alive, so the
+# 'eof' scenario (stream closed, process alive) can only be observed by spawning
+# the base interpreter directly. Linux venvs have no launcher; nothing changes.
+CHILD_PYTHON=(getattr(sys,'_base_executable',None) or sys.executable) if os.name=='nt' else sys.executable
+
+
 class LifecycleRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp=tempfile.TemporaryDirectory()
@@ -55,7 +64,7 @@ class LifecycleRecoveryTests(unittest.IsolatedAsyncioTestCase):
             'media_dir':'initial-media','playwright_package':'playwright','private_whitelist':['new-peer']})
         create=asyncio.create_subprocess_exec
         async def spawn(*args,**kwargs):
-            process=await create(sys.executable,'-u','-c',CHILD,str(self.journal),**kwargs)
+            process=await create(CHILD_PYTHON,'-u','-c',CHILD,str(self.journal),**kwargs)
             self.processes.append(process)
             return process
         self.spawn=AsyncMock(side_effect=spawn)

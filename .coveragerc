@@ -1,0 +1,13 @@
+# 合并覆盖率数据用的路径别名：冒烟测试把插件复制进临时目录运行，
+# 合并时把这些副本的执行记录归并回仓库里的真实文件。
+[paths]
+source =
+    .
+    */data/plugins/astrbot_douyin_agent
+
+[run]
+omit =
+    tests/*
+    smoke/*
+    */tests/*
+    */smoke/*

@@ -180,9 +180,11 @@ for p in vm_files:
 '''
 
 async def _ensure_vm_llm_script(owner):
-    """VMSCRIPT_V1：执行前确保 VM 端 /opt/douyin_llm.py 存在且与本插件内嵌版本一致。
-    该脚本历史上只手工部署在罐头 VM，新部署（长卿等）从未有过——现随插件自部署。
-    幂等：md5 一致跳过；进程内缓存避免每轮 SSH 校验。"""
+    """VMSCRIPT_V2：确保 VM 端 /opt/douyin_llm.py 可用。
+    该脚本历史上只手工部署在罐头 VM，新部署（长卿等）从未有过——缺失时随插件自部署。
+    V2 修正：①heredoc 走 SSH 命令行传长脚本会被远端 shell 二次解析变形（md5 对不上），
+    改为 stdin 直灌远端 cat（字节级保真）；②远端已有不同版本的文件不覆盖（尊重现场，
+    可用即用），仅缺失时写入。进程内缓存避免每轮 SSH 校验。"""
     global _VM_LLM_SCRIPT_MD5
     import hashlib as _hashlib
     expected=_hashlib.md5(_VM_LLM_SCRIPT.encode('utf-8')).hexdigest()
@@ -190,20 +192,25 @@ async def _ensure_vm_llm_script(owner):
         return
     _ssh_key=str(owner.config.get('vm_ssh_key') or '/root/.ssh/douyin_vm');_ssh_port=str(owner.config.get('vm_ssh_port') or 2222)
     _ssh_user=str(owner.config.get('vm_ssh_user') or 'root');_ssh_host=str(owner.config.get('vm_ssh_host') or '127.0.0.1')
+    ssh_base=('-i',_ssh_key,'-p',_ssh_port,'-o','BatchMode=yes','-o','ConnectTimeout=10',_ssh_user+'@'+_ssh_host)
     probe='md5sum '+_VM_LLM_SCRIPT_REMOTE+' 2>/dev/null || echo MISSING'
-    proc=await asyncio.create_subprocess_exec('ssh','-i',_ssh_key,'-p',_ssh_port,'-o','BatchMode=yes','-o','ConnectTimeout=10',_ssh_user+'@'+_ssh_host,probe,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
+    proc=await asyncio.create_subprocess_exec('ssh',*ssh_base,probe,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
     stdout,stderr=await proc.communicate()
     remote_out=(stdout or b'').decode('utf-8','replace').strip()
     if remote_out.startswith(expected):
         _VM_LLM_SCRIPT_MD5=expected
         return
-    write=('mkdir -p /opt && cat > '+_VM_LLM_SCRIPT_REMOTE+" <<'DOUYIN_LLM_EOF'\n"
-           +_VM_LLM_SCRIPT+'\nDOUYIN_LLM_EOF\n'
-           +'chmod 644 '+_VM_LLM_SCRIPT_REMOTE+' && md5sum '+_VM_LLM_SCRIPT_REMOTE)
-    proc=await asyncio.create_subprocess_exec('ssh','-i',_ssh_key,'-p',_ssh_port,'-o','BatchMode=yes','-o','ConnectTimeout=10',_ssh_user+'@'+_ssh_host,write,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
+    if not remote_out.startswith('MISSING'):
+        # 远端已有一个不同版本的脚本：不覆盖（可能是用户或旧版插件放的），能用就用。
+        _VM_LLM_SCRIPT_MD5='remote:'+remote_out.split()[0]
+        logger.info('[抖音Agent] 远程主机已有转述脚本（md5=%s，与内嵌版不同），沿用远端版本。' % _VM_LLM_SCRIPT_MD5[7:])
+        return
+    # 缺失：stdin 直灌远端 cat 写入（不经命令行解析，字节级保真），写完校验。
+    write_cmd='mkdir -p /opt && cat > '+_VM_LLM_SCRIPT_REMOTE+' && chmod 644 '+_VM_LLM_SCRIPT_REMOTE+' && md5sum '+_VM_LLM_SCRIPT_REMOTE
+    proc=await asyncio.create_subprocess_exec('ssh',*ssh_base,write_cmd,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
     stdout,stderr=await proc.communicate(_VM_LLM_SCRIPT.encode('utf-8'))
-    out=(stdout or b'').decode('utf-8','replace')
-    if expected not in out:
+    out=(stdout or b'').decode('utf-8','replace').strip()
+    if not out.startswith(expected):
         raise BrowserError('VM 转述脚本自动部署未确认（md5 不符）：'+out[-200:])
     _VM_LLM_SCRIPT_MD5=expected
     logger.info('[抖音Agent] 已自动部署 VM 转述脚本到远程主机（%s）。' % _VM_LLM_SCRIPT_REMOTE)

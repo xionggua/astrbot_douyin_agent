@@ -266,7 +266,9 @@ class SetupAPI:
                 if xvfb_check.returncode!=0:
                     return {'status':'error','message':'Xvfb 启动失败：请先安装虚拟屏套件（一键安装）。'}
             novnc_web='/usr/share/novnc'
-            if not shutil.which('websockify') or not shutil.which('x11vnc') or not shutil.path.isdir(novnc_web):
+            # VSCREEN_FIX1：原写法 shutil.path.isdir——shutil 无 path 属性，
+            # Linux 上虚拟屏启动永远报错；应为 os.path.isdir
+            if not shutil.which('websockify') or not shutil.which('x11vnc') or not os.path.isdir(novnc_web):
                 return {'status':'error','message':'缺少 x11vnc/websockify/noVNC 组件，请先点击「一键安装虚拟屏套件」。'}
             x11vnc=subprocess.Popen(['x11vnc','-display',':99','-localhost','-forever','-shared','-nopw','-rfbport','5900'],
                                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
