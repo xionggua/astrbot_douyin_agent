@@ -345,6 +345,40 @@ class VMDirectTests(PluginFixture):
         self.assertEqual(roles,['user','assistant','user'])
         self.assertIn('第2条',payload['messages'][-1]['content'][0]['text'])
 
+    def _envelope(self):
+        # 罐头案例（ENVELOPEFIX_V1，2026-12-01 实锤）：JSONMODE 下模型偶发编出完整
+        # “消息对象”外壳（假 id/假时间戳），而非纯正文；长正文还会被 max_tokens 截断。
+        return {'message':'刚看完一条，讲的是图书馆被围剿的高能片段，台词又毒又带感。','role':'assistant',
+                'type':'text','timestamp':1718467200000,'status':'sent','id':'msg_1234567890abcdef',
+                'reply_to':None,'is_forwarded':False,'is_pinned':False,'is_read':True}
+
+    async def _digest_with(self,content):
+        plugin=await self.start_plugin()
+        self._provider(plugin)
+        from astrbot_douyin_agent.mimi_douyin import perception as p
+        fake_exec,_=self._fake_ssh({'choices':[{'message':{'content':content}}]})
+        import os
+        previous=os.getcwd()
+        if os.name=='nt':os.chdir('C:/')
+        try:
+            with unittest.mock.patch.object(p.asyncio,'create_subprocess_exec',fake_exec):
+                return await p.search_digest(plugin,'图书馆','画面内容',[])
+        finally:
+            os.chdir(previous)
+
+    async def test_search_digest_unwraps_model_invented_message_envelope(self):
+        digest=await self._digest_with(json.dumps(self._envelope(),ensure_ascii=False))
+        self.assertEqual(digest,'刚看完一条，讲的是图书馆被围剿的高能片段，台词又毒又带感。')
+
+    async def test_search_digest_salvages_text_from_truncated_envelope(self):
+        truncated=json.dumps(self._envelope(),ensure_ascii=False)[:-30]
+        self.assertRaises(ValueError,json.loads,truncated)  # 确认现场：残缺 JSON 非法
+        digest=await self._digest_with(truncated)
+        self.assertEqual(digest,'刚看完一条，讲的是图书馆被围剿的高能片段，台词又毒又带感。')
+
+    async def test_search_digest_unsalvageable_garbage_returns_empty(self):
+        self.assertEqual(await self._digest_with('完全不是JSON的一段话'),'')
+
     async def test_vm_response_json_extracts_from_prose(self):
         from astrbot_douyin_agent.mimi_douyin import perception as p
         payload={'choices':[{'message':{'content':'好的，结果：{"summary":"提取成功"} 请查收'}}]}

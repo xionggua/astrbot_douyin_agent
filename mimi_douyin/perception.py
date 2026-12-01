@@ -413,6 +413,23 @@ async def _vm_generate(owner,provider,vm_sources,messages,max_tokens,timeout,not
 
 SEARCH_DIGEST_PROMPT = '你正在和一位关系亲近的网友互发抖音私信。对方让你找视频，你刚按要求搜索并看完其中一条结果视频，现在发一条消息把它讲给对方。开口方式由素材里的【序列】行和上面的对话共同决定：这是本轮第1条时，自然提到搜到了什么，不要生硬编号；上面的对话里已有你发过的观后感时，开头必须自然衔接你上一条讲的内容，禁止和它用相同或相近的开头句式。正文用2到4句自己的话讲清楚这条视频是什么、最有意思的点在哪，可带一句评论区的氛围或梗。口语化、带真实反应；禁止罗列画面时间轴，禁止出现用户名、IP属地、时间、作者赞过这类元数据，只输出正文本身。素材如下：'
 
+_DIGEST_KEYS=('message','text','content','digest','summary','reply','answer')
+
+def _digest_payload(obj):
+    """JSONMODE 解包：只取正文字段；外壳字段（role/id/timestamp 等）不是观后感内容。"""
+    if isinstance(obj,str):return obj.strip()
+    if isinstance(obj,dict):
+        for key in _DIGEST_KEYS:
+            value=obj.get(key)
+            if isinstance(value,str) and value.strip():return value.strip()
+        strings=[value.strip() for value in obj.values() if isinstance(value,str) and len(value.strip())>=8]
+        return max(strings,key=len) if strings else ''
+    if isinstance(obj,list):
+        for item in obj:
+            value=_digest_payload(item)
+            if value:return value
+    return ''
+
 async def search_digest(owner,query,observation,comments,history=None): # DIGESTCTX_V1 history=[(role,text)] 历史对话注入
     provider_id=str(owner.config.get('video_provider_id') or '').strip()
     provider=owner.context.get_provider_by_id(provider_id) if provider_id else None
@@ -430,18 +447,26 @@ async def search_digest(owner,query,observation,comments,history=None): # DIGEST
         _c=''
         try:_c=str(raw['choices'][0]['message']['content']).strip()
         except Exception:return ''
-        try: # JSONMODE强制json_object，模型会包一层JSON，解包取正文
-            _o=json.loads(_c)
-            if isinstance(_o,str):_c=_o
-            elif isinstance(_o,dict):_c=''.join(str(v) for v in _o.values()).strip()
-        except Exception:
-            _t=_c.strip('`').strip()
-            try:
-                _o=json.loads(_t)
-                if isinstance(_o,dict):_c=''.join(str(v) for v in _o.values()).strip()
-            except Exception:pass
-        _c=_c.strip().strip('"').strip()
-        return _c[:400] if _c else ''
+        # ENVELOPEFIX_V1（罐头案例 2026-12-01）：JSONMODE 下模型偶尔编出完整“消息对象”
+        # 外壳（连 role/id/timestamp 都编好），且长正文会被 max_tokens 截成非法 JSON——
+        # 旧解包在解析失败时把原始 JSON 当正文返回，用户收到一坨断句 JSON。现在：
+        # 解析成功只取正文字段（不拼接外壳字段）；解析失败先从残缺 JSON 抢救正文字段；
+        # 救不回返回空，调用方退回到干净的“视频内容+热评”文案，绝不外发原始 JSON。
+        text=''
+        for candidate in (_c,_c.strip('`').strip()):
+            if not candidate:continue
+            try:_o=json.loads(candidate)
+            except Exception:continue
+            text=_digest_payload(_o)
+            if text:break
+        if not text:
+            import re as _re
+            m=_re.search(r'"(?:message|text|content|digest|summary|reply|answer)"\s*:\s*"((?:[^"\\]|\\.)*)"',_c)
+            if m:
+                try:text=json.loads('"'+m.group(1)+'"')
+                except Exception:text=''
+        text=str(text or '').strip().strip('"').strip()
+        return text[:400] if text else ''
     except Exception:
         return ''
 

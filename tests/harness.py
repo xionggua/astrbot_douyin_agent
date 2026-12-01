@@ -82,6 +82,7 @@ class ScriptedBrowser:
             s.setdefault('settings',{}).update(args or {})
             return {'media_dir':(args or {}).get('media_dir')}
         if action=='snapshot':return dict(s.get('snapshot') or {})
+        if action=='status':return dict(s.get('status') or {'open':False,'logged_in':False,'state':'browser_closed'})
         if action=='select_conversation':
             sel=s.get('select_result') or {}
             if sel.get('peer'):

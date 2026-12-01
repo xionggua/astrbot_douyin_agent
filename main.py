@@ -157,6 +157,31 @@ class MimiDouyinDM(Star):
         self.browser.config=self.runtime.settings()
         return await self.browser.open(self.binding['peer'] if self.binding else None)
 
+    _BROWSER_GONE_MARKERS=('请先打开浏览器','抖音浏览器连接已关闭','抖音浏览器响应读取失败')
+
+    async def _maybe_reopen_browser(self,message):
+        """REOPENFIX_V1（2026-12-01 长卿案例实测）：浏览器单独重启后，接线员进程仍存活、
+        只会回"请先打开浏览器"，而巡检只在接线员进程死掉时才会重开——结果永久停在精选页，
+        需要人工点"重开登录窗口"。现在收到浏览器断开类报错时自动重开：先确认页面确实关了
+        （open 对活页面是空操作，不会误刷新），每分钟至多一次防循环；失败只记日志不打断巡检。"""
+        if not any(marker in message for marker in self._BROWSER_GONE_MARKERS):return False
+        if time.monotonic()-getattr(self,'_last_browser_reopen',0.0)<60:return False
+        self._last_browser_reopen=time.monotonic()
+        try:
+            probe=await self.browser.call('status',timeout=10)
+        except Exception:
+            probe={}
+        if probe.get('open') and probe.get('state')!='browser_closed':
+            logger.info('[抖音Agent] 浏览器仍在运行，跳过自动重开。')
+            return False
+        logger.info('[抖音Agent] 检测到浏览器连接断开，自动重开浏览器。')
+        try:
+            await self._open_browser()
+            return True
+        except Exception as exc:
+            logger.warning('[抖音Agent] 自动重开浏览器失败：%s',str(exc)[:200])
+            return False
+
     def status(self):
         recent=self.ledger.db.execute('SELECT id,state,updated FROM jobs ORDER BY updated DESC LIMIT 5').fetchall()
         return {'state':self.state,'last_error':self.last_error,'auto_reply_enabled':bool(self.config.get('auto_reply_enabled',False)),
@@ -528,6 +553,7 @@ class MimiDouyinDM(Star):
                 message=str(exc)[:400]
                 if message!=self.last_error:logger.warning('[抖音Agent] 等待处理：%s',message)
                 self.last_error=message;self.state='needs_attention'
+                await self._maybe_reopen_browser(message)
             await asyncio.sleep(poll_interval(self.config,self.last_activity) if self.state=='listening' else max(2,float(self.config.get('poll_seconds',4))))
 
     async def _handle(self,items,peer,*,delivery=None):

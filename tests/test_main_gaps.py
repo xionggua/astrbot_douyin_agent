@@ -123,6 +123,41 @@ class HookTests(PluginFixture):
         self.assertEqual(event.done.result(),'sent')
 
 
+class AutoReopenTests(PluginFixture):
+    """REOPENFIX_V1：浏览器单独重启后接线员仍存活、巡检不再自动重开的缺陷（长卿案例实测）。"""
+    MESSAGE='请先打开浏览器，并登录机器人的抖音账号。'
+
+    async def test_reopens_after_browser_restart_with_cooldown(self):
+        plugin=await self.start_plugin()
+        plugin.browser.update(status={'open':False,'logged_in':False,'state':'browser_closed'})
+        self.assertTrue(await plugin._maybe_reopen_browser(self.MESSAGE))
+        self.assertTrue(plugin.browser.payloads('open'))
+        # 同类报错在冷却期内不重复重开
+        self.assertFalse(await plugin._maybe_reopen_browser(self.MESSAGE))
+        self.assertEqual(len(plugin.browser.payloads('open')),1)
+        plugin._last_browser_reopen=0.0
+        self.assertTrue(await plugin._maybe_reopen_browser(self.MESSAGE))
+        self.assertEqual(len(plugin.browser.payloads('open')),2)
+
+    async def test_skips_when_page_still_alive(self):
+        plugin=await self.start_plugin()
+        plugin.browser.update(status={'open':True,'logged_in':True,'state':'waiting_for_conversation'})
+        message='抖音浏览器连接已关闭，请重试读取或重新绑定；未自动重发消息。'
+        self.assertFalse(await plugin._maybe_reopen_browser(message))
+        self.assertEqual(plugin.browser.payloads('open'),[])
+
+    async def test_ignores_unrelated_errors(self):
+        plugin=await self.start_plugin()
+        self.assertFalse(await plugin._maybe_reopen_browser('当前私信对象不在白名单中，不调用模型或发送回复。'))
+        self.assertEqual(plugin.browser.journal,[])
+
+    async def test_status_failure_counts_as_disconnected(self):
+        plugin=await self.start_plugin()
+        plugin.browser.update(fail={'status':'抖音浏览器连接已关闭'})
+        self.assertTrue(await plugin._maybe_reopen_browser(self.MESSAGE))
+        self.assertTrue(plugin.browser.payloads('open'))
+
+
 class ToolBindTests(PluginFixture):
     async def test_search_watch_reports_busy_while_previous_round_running(self):
         plugin=await self.start_plugin()
